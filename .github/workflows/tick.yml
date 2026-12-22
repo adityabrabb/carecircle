@@ -22,7 +22,7 @@ concurrency:
 jobs:
    tick:
       runs-on: ubuntu-latest
-      timeout-minutes: 5
+      timeout-minutes: 10
       env:
          CRON_SECRET: ${{ secrets.CRON_SECRET }}
          BASE_URL: ${{ vars.APP_BASE_URL || 'https://carecircle-lm0t.onrender.com' }}
@@ -34,11 +34,21 @@ jobs:
               echo "Add it under Settings, Secrets and variables, Actions."
               exit 1
 
+         # ----- Render answers 429 or 5xx while the sleeping free service
+         # wakes up, which takes about a minute, so those are retried. Any
+         # other answer, such as 403 for a wrong secret, fails at once.
          - name: Call the reminder check
            run: |
-              status=$(curl -sS -o tick.json -w '%{http_code}' \
-                 --max-time 120 -X POST "$BASE_URL/api/cron/tick" \
-                 -H "x-cron-secret: $CRON_SECRET")
-              echo "HTTP $status"
-              cat tick.json
-              test "$status" = "200"
+              for attempt in 1 2 3 4 5; do
+                 status=$(curl -sS -o tick.json -w '%{http_code}' \
+                    --max-time 60 -X POST "$BASE_URL/api/cron/tick" \
+                    -H "x-cron-secret: $CRON_SECRET") || true
+                 echo "Attempt $attempt: HTTP $status"
+                 case "$status" in
+                    200) cat tick.json; exit 0 ;;
+                    000|429|5??) if [ "$attempt" -lt 5 ]; then sleep "${RETRY_SECONDS:-30}"; fi ;;
+                    *) break ;;
+                 esac
+              done
+              cat tick.json || true
+              exit 1
